@@ -60,6 +60,20 @@ const lead = {
   load: "Couldn't load your todos.",
 } as const;
 
+/** Actions whose row a queued delete may keep gone after their failure. */
+export type RowGoneAction = 'edit' | 'complete' | 'reopen';
+
+/**
+ * Failure leads for an edit, complete or reopen whose row a queued delete
+ * keeps gone after the revert: the list shows no row, so the lead claims
+ * nothing about it (EXPERIENCE Voice and Tone › Overrides).
+ */
+const rowGoneLead: Readonly<Record<RowGoneAction, (t: string) => string>> = {
+  edit: (t) => `Couldn't save your edit to ${quote(t)}.`,
+  complete: (t) => `Couldn't mark ${quote(t)} done.`,
+  reopen: (t) => `Couldn't reopen ${quote(t)}.`,
+};
+
 /**
  * The reason for a failure of this action: `validation` only for `add` and
  * `edit` when the problem names `description`, otherwise its kind's reason,
@@ -82,6 +96,11 @@ function failureMessage(action: FailureAction, failure: FailureInfo, text = ''):
   return `${typeof head === 'function' ? head(text) : head} ${reasonFor(action, failure)}`;
 }
 
+/** `rowGoneLead[action] + " " + reason[kind]`: the failure message when the row is gone. */
+function rowGoneFailureMessage(action: RowGoneAction, failure: FailureInfo, text: string): string {
+  return `${rowGoneLead[action](text)} ${reasonFor(action, failure)}`;
+}
+
 /**
  * Every runtime string the app speaks or shows (AD-14, EXPERIENCE.md Voice and
  * Tone): the failure leads per action, the reasons per `FailureKind`, the
@@ -101,11 +120,16 @@ export const messages = {
   lead,
   reason,
   failureMessage,
+  rowGoneLead,
+  rowGoneFailureMessage,
   /** Replaces lead plus reason for `not-found` on edit, complete or reopen, and a refetch removing a row in edit mode. */
   deletedElsewhere: (t: string): string => `${quote(t)} was deleted elsewhere.`,
   /** Status: an add the server confirmed. */
   added: (t: string): string => `Added ${quote(t)}.`,
-  /** Status: a delete the server confirmed, or `not-found` on delete. */
+  /**
+   * Status: a delete the server confirmed, or `not-found` on delete, unless the
+   * delete was queued behind a call on that todo answered 404 (`deletedElsewhere`).
+   */
   deleted: (t: string): string => `Deleted ${quote(t)}.`,
   /** The List error panel line (and the Loading status on entering Error). */
   loadError: (kind: FailureKind): string => failureMessage('load', { kind }),

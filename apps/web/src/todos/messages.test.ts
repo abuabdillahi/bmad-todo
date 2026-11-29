@@ -73,6 +73,44 @@ describe('messages', () => {
     expect(messages.failureMessage('complete', { kind: 'network' }, text)).toBe(
       `Couldn't mark ${cut} done, so it's still open. ${REASON.network}`,
     );
+    expect(messages.failureMessage('add', { kind: 'network' }, text)).toBe(`Couldn't add ${cut}. ${REASON.network}`);
+    expect(messages.failureMessage('edit', { kind: 'network' }, text)).toBe(
+      `Couldn't save your edit, so ${cut} is back as it was. ${REASON.network}`,
+    );
+    expect(messages.failureMessage('reopen', { kind: 'network' }, text)).toBe(
+      `Couldn't reopen ${cut}, so it's still done. ${REASON.network}`,
+    );
+    expect(messages.failureMessage('delete', { kind: 'network' }, text)).toBe(
+      `Couldn't delete ${cut}, so it's back in the list. ${REASON.network}`,
+    );
+    expect(messages.rowGoneFailureMessage('edit', { kind: 'network' }, text)).toBe(
+      `Couldn't save your edit to ${cut}. ${REASON.network}`,
+    );
+    expect(messages.rowGoneFailureMessage('complete', { kind: 'network' }, text)).toBe(
+      `Couldn't mark ${cut} done. ${REASON.network}`,
+    );
+    expect(messages.rowGoneFailureMessage('reopen', { kind: 'network' }, text)).toBe(`Couldn't reopen ${cut}. ${REASON.network}`);
+  });
+
+  const rowGoneLeads = {
+    edit: 'Couldn\'t save your edit to “Buy milk”.',
+    complete: 'Couldn\'t mark “Buy milk” done.',
+    reopen: 'Couldn\'t reopen “Buy milk”.',
+  } as const;
+
+  for (const [action, lead] of Object.entries(rowGoneLeads) as [keyof typeof rowGoneLeads, string][]) {
+    it.each(KINDS)(`K7 composes the row-gone ${action} lead with the reason for %s`, (kind) => {
+      expect(messages.rowGoneFailureMessage(action, { kind }, 'Buy milk')).toBe(`${lead} ${plainReason(kind)}`);
+    });
+  }
+
+  it('K7 gives the row-gone edit lead the validation reason only when the problem names description', () => {
+    expect(messages.rowGoneFailureMessage('edit', { kind: 'validation', namesDescription: true }, 'Buy milk')).toBe(
+      `${rowGoneLeads.edit} ${REASON.validation}`,
+    );
+    expect(messages.rowGoneFailureMessage('complete', { kind: 'validation', namesDescription: true }, 'Buy milk')).toBe(
+      `${rowGoneLeads.complete} ${REASON.generic}`,
+    );
   });
 
   const leads: Record<TodoAction, string> = {

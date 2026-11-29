@@ -1064,3 +1064,132 @@ describe('mutation helper: not-found record (U5)', () => {
     expect(helper.lastNotFound()).toEqual({ id: second.id, text: '“Also here” was deleted elsewhere.' });
   });
 });
+
+describe('mutation helper: overlapping calls on one todo announce what the list shows (U4, U5)', () => {
+  const UNAVAILABLE = "The server isn't available right now. Try again in a moment.";
+  const done: Todo = { ...first, completed: true };
+  const third: Todo = {
+    id: 'a0000000-0000-4000-8000-000000000003',
+    description: 'Third one',
+    completed: false,
+    createdAt: '2026-11-21T10:00:00.000Z',
+  };
+
+  /** Answers each request once the test settles it, recording its method. */
+  function heldRequests() {
+    const calls: { method: string; settle: (answer: () => Response | Promise<Response>) => void }[] = [];
+    fetchMock.mockImplementation(
+      (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          calls.push({ method: init!.method!, settle: (answer) => void Promise.resolve().then(answer).then(resolve, reject) });
+        }),
+    );
+    return calls;
+  }
+
+  it.each([
+    ['an edit', (helper: ReturnType<typeof setup>['helper']) => helper.editDescription(first, 'Edited text'), first, `Couldn't save your edit to “Already here”. ${UNAVAILABLE}`],
+    ['a complete', (helper: ReturnType<typeof setup>['helper']) => helper.setCompleted(first, true), first, `Couldn't mark “Already here” done. ${UNAVAILABLE}`],
+    ['a reopen', (helper: ReturnType<typeof setup>['helper']) => helper.setCompleted(done, false), done, `Couldn't reopen “Already here”. ${UNAVAILABLE}`],
+  ])('U4 %s failing with a delete queued keeps the row gone and says nothing about the row, then Deleted', async (_name, change, todo, message) => {
+    const { helper, announce, list, store } = setup([todo, second]);
+    const calls = heldRequests();
+
+    const changed = change(helper);
+    const deleted = helper.deleteTodo(todo);
+    await flush();
+    expect(list()).toEqual([second]);
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(changed).resolves.toMatchObject({ status: 'failed' });
+    expect(list()).toEqual([second]);
+    await flush();
+    expect(calls.map(({ method }) => method)).toEqual(['PATCH', 'DELETE']);
+    calls[1]!.settle(() => new Response(null, { status: 204 }));
+    await expect(deleted).resolves.toEqual({ status: 'ok' });
+
+    expect(list()).toEqual([second]);
+    expect(announce.mock.calls).toEqual([
+      ['failure', message],
+      ['status', 'Deleted “Already here”.'],
+    ]);
+    expect(store.getSnapshot().pendingCount).toBe(0);
+  });
+
+  it.each([
+    ['an edit', (helper: ReturnType<typeof setup>['helper']) => helper.editDescription(first, 'Edited text')],
+    ['a complete', (helper: ReturnType<typeof setup>['helper']) => helper.setCompleted(first, true)],
+  ])('U5 %s answered 404 with a delete queued announces deleted elsewhere once, and the delete\'s 404 announces no Deleted', async (_name, change) => {
+    const { helper, announce, list } = setup([first, second]);
+    const calls = heldRequests();
+
+    const changed = change(helper);
+    const deleted = helper.deleteTodo(first);
+    await flush();
+
+    calls[0]!.settle(() => problem('/problems/not-found', 404));
+    await expect(changed).resolves.toMatchObject({ status: 'failed', failure: { kind: 'not-found' } });
+    await flush();
+    calls[1]!.settle(() => problem('/problems/not-found', 404));
+    await expect(deleted).resolves.toEqual({ status: 'ok' });
+
+    expect(list()).toEqual([second]);
+    expect(announce.mock.calls).toEqual([['failure', '“Already here” was deleted elsewhere.']]);
+    expect(helper.lastNotFound()).toEqual({ id: first.id, text: '“Already here” was deleted elsewhere.' });
+  });
+
+  it('U4 a complete undone at once, both failing: A stays open and both failures say it is still open', async () => {
+    const { helper, announce, list } = setup([first]);
+    const calls = heldRequests();
+
+    const completed = helper.setCompleted(first, true);
+    const reopened = helper.setCompleted(first, false);
+    await flush();
+    expect(list()).toEqual([first]);
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(completed).resolves.toMatchObject({ status: 'failed' });
+    expect(list()).toEqual([first]);
+    await flush();
+    calls[1]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(reopened).resolves.toMatchObject({ status: 'failed' });
+
+    expect(list()).toEqual([first]);
+    const stillOpen = `Couldn't mark “Already here” done, so it's still open. ${UNAVAILABLE}`;
+    expect(announce.mock.calls).toEqual([
+      ['failure', stillOpen],
+      ['failure', stillOpen],
+    ]);
+  });
+
+  const added: Todo = {
+    id: 'a0000000-0000-4000-8000-000000000004',
+    description: 'Added on top',
+    completed: false,
+    createdAt: '2026-11-24T10:00:00.000Z',
+  };
+
+  const fourth: Todo = { ...added, id: 'a0000000-0000-4000-8000-000000000005', description: 'Added too' };
+
+  it.each([
+    ['after its neighbour above', [added, second, third], [added, second, first, third]],
+    ['before its neighbour below when the one above is gone', [added, fourth, third], [added, fourth, first, third]],
+    ['at its old index when both neighbours are gone', [added, fourth], [added, first, fourth]],
+    ['at its old index clamped to the list when both neighbours are gone', [], [first]],
+  ])('U4 a failed delete puts the todo back %s, after the list moved', async (_name, moved, expected) => {
+    const { helper, announce, list, queryClient } = setup([second, first, third]);
+    const calls = heldRequests();
+
+    const deleted = helper.deleteTodo(first);
+    await flush();
+    expect(list()).toEqual([second, third]);
+    // Todos land on top, and others go, while the delete is pending.
+    queryClient.setQueryData<Todo[]>(todosQueryKey, moved);
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(deleted).resolves.toMatchObject({ status: 'failed' });
+
+    expect(list()).toEqual(expected);
+    expect(announce).toHaveBeenCalledExactlyOnceWith('failure', `Couldn't delete “Already here”, so it's back in the list. ${UNAVAILABLE}`);
+  });
+});
