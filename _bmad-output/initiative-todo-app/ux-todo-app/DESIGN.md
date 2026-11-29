@@ -3,7 +3,7 @@ name: 'BMad Todos'
 description: 'One shared todo list on soft, rounded cards. Active todos are raised and filled; completed todos recede into hollow dashed outlines. Light and dark follow the system setting. No UI library: CSS Modules plus these tokens.'
 status: final
 created: '2026-11-24'
-updated: '2026-11-24'
+updated: '2026-11-29'
 sources: ['../initiative-todo-app.md', '../architecture-todo-app/architecture-todo-app.md']
 colors:
   # Light values. Each <role>-dark below is the same role in dark mode.
@@ -603,7 +603,7 @@ Each spec lists anatomy, then appearance per state. Token values are in the fron
 - **Failure variant** (every failure): `{colors.surface-announcer}` fill, a 1px `{colors.danger}` edge, `{rounded.card}`, and the message in `announcer` type and `{colors.on-announcer}`. The icon is a `{colors.danger}` circle with "!" in `{colors.on-danger}` at `{components.announcer.icon-glyph-size}`/`{components.announcer.icon-glyph-weight}`, nudged `{components.announcer.icon-nudge}` down. The message text has `{components.announcer.message-padding-top}` top padding so its first line aligns with the icon.
 - **Status variant** ("Added “…”." and "Deleted “…”."), **[ASSUMPTION]** because the user approved the copy but no colour was designed for a success message: `{colors.surface-card}` fill, `{colors.text-primary}` text, a 1px `{colors.border-field}` edge, and no icon. Every pair in both variants is verified in the Colors contrast table.
 - **Empty:** no fill, edge, shadow, padding, icon, or Dismiss, and `pointer-events: none`. Only the empty live element stays mounted.
-- **States:** entering (see EXPERIENCE.md Motion), shown, replaced (the text swaps in place), and leaving on Dismiss.
+- **States:** entering (see EXPERIENCE.md Motion), shown, replaced (the text swaps in place), and leaving on Dismiss or, for the status variant, when it clears itself after 5 s (EXPERIENCE.md Component Patterns › Announcer › Lifetime).
 
 **Dismiss button.** Outline button inside the Announcer. Failure variant: transparent fill, 1.5px `{colors.danger}` edge, `{colors.on-announcer}` label, `button` type, `{rounded.button}`, min-height `{spacing.target-min}`, and 16px side padding. Hover: `{colors.announcer-button-hover}`. Pressed: `{colors.announcer-button-pressed}` plus scale `{motion.press-scale}`. Focus-visible: ring. Status variant, **[ASSUMPTION]**: the Cancel button's soft style, from `components.dismiss-button-status` (`{colors.action-soft}` fill, `{colors.on-action-soft}` label, and the soft hover and pressed fills).
 

@@ -3,10 +3,11 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse } from 'msw';
 import type { Todo } from '@todo/contract';
 import { renderApp } from '../../test/render.tsx';
-import { GENERIC, liveElement, NETWORK, regainFocus, serveLists, settled, UNAVAILABLE, type Answer } from '../../test/todos.tsx';
+import { GENERIC, liveElement, NETWORK, regainFocus, serve, serveLists, settled, UNAVAILABLE, type Answer } from '../../test/todos.tsx';
 import { useAnnouncer, useTodosStore } from '../todos/hooks.ts';
 import { todosQueryKey } from '../todos/query.ts';
 import type { TodosSnapshot } from '../todos/store.ts';
+import { STATUS_LIFETIME_MS } from './Announcer.tsx';
 
 const REFRESH = "Couldn't refresh the list. You're seeing what was last loaded.";
 
@@ -45,7 +46,17 @@ async function renderLoaded(...later: Answer[]) {
   return { ...app, calls };
 }
 
+/** Records document.activeElement whenever the region's children change, to catch a drop to <body>. */
+function watchFocusDuringRemoval() {
+  const seen: (Element | null)[] = [];
+  const region = liveElement().parentElement!;
+  const observer = new MutationObserver(() => seen.push(document.activeElement));
+  observer.observe(region, { childList: true, subtree: true });
+  return { seen, stop: () => observer.disconnect() };
+}
+
 afterEach(() => {
+  vi.useRealTimers();
   focusManager.setFocused(undefined);
 });
 
@@ -197,15 +208,6 @@ describe('Announcer: Dismiss', () => {
     return app;
   }
 
-  /** Records document.activeElement whenever the region's children change, to catch a drop to <body>. */
-  function watchFocusDuringRemoval() {
-    const seen: (Element | null)[] = [];
-    const region = liveElement().parentElement!;
-    const observer = new MutationObserver(() => seen.push(document.activeElement));
-    observer.observe(region, { childList: true, subtree: true });
-    return { seen, stop: () => observer.disconnect() };
-  }
-
   it('K6 the live element is always mounted, holds only the text, and the icon is hidden', async () => {
     const { queryClient } = await renderLoaded(unavailableProblem);
     expect(liveElement().textContent).toBe('');
@@ -288,5 +290,181 @@ describe('Announcer: Dismiss', () => {
     await user.keyboard('{Enter}');
 
     expect(document.activeElement).toBe(field);
+  });
+});
+
+describe('Announcer: a status clears itself', () => {
+  const ADDED = 'Added “Buy milk”.';
+  const FAILED = 'Couldn’t add “Buy milk”. Check your connection and try again.';
+
+  const dismissButton = () => screen.queryByRole('button', { name: 'Dismiss' });
+  const region = () => liveElement().parentElement!;
+  /** The decorative fading copy Dismiss and the timer leave behind. */
+  const fadingCopy = () => document.querySelector('[aria-hidden="true"] > span');
+  const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+  /** A loaded app with fake timeouts, and the announcer's `announce` the way the helper calls it. */
+  async function renderWithAnnouncer() {
+    let announce: ReturnType<typeof useAnnouncer>['announce'] = () => {};
+    function Caller() {
+      announce = useAnnouncer().announce;
+      return null;
+    }
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
+    serveLists(listed);
+    const app = renderApp({ children: <Caller /> });
+    await waitFor(() => expect(within(app.list).getAllByRole('listitem')).toHaveLength(1));
+    await settled(app.queryClient);
+    return { ...app, announce: (...args: Parameters<typeof announce>) => act(() => announce(...args)) };
+  }
+
+  it('K7 "Added" after a real add fades out after the delay, leaving the live element empty and focus where it was', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
+    const server = serve([]);
+    server.created.open();
+    const app = renderApp();
+    await waitFor(() => expect(screen.getByText('No todos yet.')).toBeTruthy());
+    await settled(app.queryClient);
+
+    await app.user.click(app.field);
+    await app.user.keyboard('Buy milk{Enter}');
+    await waitFor(() => expect(liveElement().textContent).toBe(ADDED));
+    const watch = watchFocusDuringRemoval();
+
+    advance(STATUS_LIFETIME_MS - 100);
+    expect(liveElement().textContent).toBe(ADDED);
+    advance(100);
+    watch.stop();
+
+    expect(liveElement().textContent).toBe('');
+    expect(dismissButton()).toBeNull();
+    expect(document.documentElement.style.getPropertyValue('--announcer-block-size')).toBe('0px');
+    // Dismiss's fade plays, then the copy goes.
+    expect(fadingCopy()?.textContent).toBe(ADDED);
+    advance(1000);
+    expect(fadingCopy()).toBeNull();
+    expect(document.activeElement).toBe(app.field);
+    expect(watch.seen).not.toContain(document.body);
+  });
+
+  it.each([
+    ['failure', FAILED],
+    ['refresh', `${REFRESH} ${UNAVAILABLE}`],
+  ] as const)('K7 a %s message stays well past the delay', async (kind, text) => {
+    const { announce } = await renderWithAnnouncer();
+    announce(kind, text);
+
+    advance(STATUS_LIFETIME_MS * 12);
+
+    expect(liveElement().textContent).toBe(text);
+    expect(dismissButton()).not.toBeNull();
+  });
+
+  it('K7 a new status 3 s into the countdown gets the full delay', async () => {
+    const { announce } = await renderWithAnnouncer();
+    announce('status', ADDED);
+    advance(3000);
+    announce('status', 'Deleted “Pay rent”.');
+
+    advance(STATUS_LIFETIME_MS - 100);
+    expect(liveElement().textContent).toBe('Deleted “Pay rent”.');
+    advance(100);
+    expect(liveElement().textContent).toBe('');
+    expect(dismissButton()).toBeNull();
+  });
+
+  it('K7 a repeat of the same status restarts the countdown', async () => {
+    const { announce } = await renderWithAnnouncer();
+    announce('status', ADDED);
+    advance(3000);
+    announce('status', ADDED);
+    await waitFor(() => expect(liveElement().textContent).toBe(ADDED));
+
+    advance(STATUS_LIFETIME_MS - 200);
+    expect(dismissButton()).not.toBeNull();
+    advance(200);
+    expect(liveElement().textContent).toBe('');
+    expect(dismissButton()).toBeNull();
+  });
+
+  it('K7 a failure replacing a status mid-countdown is not cleared', async () => {
+    const { announce } = await renderWithAnnouncer();
+    announce('status', ADDED);
+    advance(3000);
+    announce('failure', FAILED);
+
+    advance(STATUS_LIFETIME_MS * 12);
+
+    expect(liveElement().textContent).toBe(FAILED);
+    expect(dismissButton()).not.toBeNull();
+  });
+
+  it('K7 focus on Dismiss holds the status; on blur the full delay starts again, and focus never drops to <body>', async () => {
+    const { announce, user, field } = await renderWithAnnouncer();
+    announce('status', ADDED);
+    const watch = watchFocusDuringRemoval();
+
+    advance(3000);
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.tab();
+    expect(document.activeElement).toBe(dismissButton());
+    advance(STATUS_LIFETIME_MS * 2);
+    expect(liveElement().textContent).toBe(ADDED);
+    expect(document.activeElement).toBe(dismissButton());
+
+    await user.tab();
+    expect(document.activeElement).toBe(field);
+    advance(STATUS_LIFETIME_MS - 100);
+    expect(liveElement().textContent).toBe(ADDED);
+    advance(100);
+    watch.stop();
+
+    expect(liveElement().textContent).toBe('');
+    expect(document.activeElement).toBe(field);
+    expect(watch.seen).not.toContain(document.body);
+  });
+
+  it('K7 a window switch blurring Dismiss while it keeps focus does not restart the countdown', async () => {
+    const { announce } = await renderWithAnnouncer();
+    announce('status', ADDED);
+    const dismiss = dismissButton()!;
+    act(() => dismiss.focus());
+
+    fireEvent.focusOut(dismiss, { relatedTarget: null });
+    expect(document.activeElement).toBe(dismiss);
+    advance(STATUS_LIFETIME_MS * 2);
+
+    expect(liveElement().textContent).toBe(ADDED);
+    expect(document.activeElement).toBe(dismiss);
+  });
+
+  it('K7 the pointer over the banner holds the status; on leave the full delay starts again', async () => {
+    const { announce, user } = await renderWithAnnouncer();
+    announce('status', ADDED);
+
+    advance(3000);
+    await user.hover(region());
+    advance(STATUS_LIFETIME_MS * 2);
+    expect(liveElement().textContent).toBe(ADDED);
+
+    await user.unhover(region());
+    advance(STATUS_LIFETIME_MS - 100);
+    expect(liveElement().textContent).toBe(ADDED);
+    advance(100);
+    expect(liveElement().textContent).toBe('');
+    expect(dismissButton()).toBeNull();
+  });
+
+  it('K7 after a mouse click on Dismiss, the next status still clears itself', async () => {
+    const { announce, user } = await renderWithAnnouncer();
+    announce('status', ADDED);
+    await user.click(dismissButton()!);
+    expect(liveElement().textContent).toBe('');
+
+    announce('status', 'Deleted “Pay rent”.');
+    advance(STATUS_LIFETIME_MS);
+
+    expect(liveElement().textContent).toBe('');
+    expect(dismissButton()).toBeNull();
   });
 });

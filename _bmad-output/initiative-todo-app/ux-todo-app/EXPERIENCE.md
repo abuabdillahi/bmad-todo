@@ -2,7 +2,7 @@
 name: 'BMad Todos'
 status: final
 created: '2026-11-24'
-updated: '2026-11-26'
+updated: '2026-11-29'
 sources: ['../initiative-todo-app.md', '../architecture-todo-app/architecture-todo-app.md']
 ---
 
@@ -152,7 +152,7 @@ Behaviour only. Visual specs are under the same names, in the same order, in `DE
 - **Live element:** `role="status"` with `aria-live="polite"` (kept explicitly, because AD-14 says the region is marked `aria-live`; it matches the role's implicit value). It is always mounted and empty on load. Neither it nor any ancestor is ever `display: none`, `visibility: hidden`, or `hidden`. It wraps **only** the message text; the icon (`aria-hidden`) and Dismiss sit outside it.
 - **Messages:** every call is `announce(kind, text)` (AD-14), from one of three callers. The helper announces every mutation failure (kind `failure`) and the two status messages, "Added “{t}”." and "Deleted “{t}”.", each on server confirmation (kind `status`, AD-13). The query function announces a refresh failure (kind `refresh`, AD-11). The list area announces “{t}” was deleted elsewhere when a refetch removes a row in edit mode (kind `failure`), unless that exact message for that todo is already showing. Kinds `failure` and `refresh` use the failure variant, and `status` the status variant. It never carries field validation or a load failure.
 - **Replacement:** a new message replaces the current one, with one exception: a `refresh` message never replaces an undismissed `failure` message, and is dropped, not queued (AD-14). A `status` message does replace a failure. An identical repeated message is cleared and set again on the next frame, so it is spoken again; the banner itself doesn't move. The exception is an identical `refresh` message that is still showing: it is left as it is, so a user switching windows while offline isn't told the same thing on every return. **[ASSUMPTION]** A `status` that arrives right after a failure can replace it before a screen reader has finished it; this is accepted (Accessibility Floor, manual pass).
-- **Lifetime:** a message stays until it is replaced or dismissed, with no timer (WCAG 2.2.1). Focus: see Focus management.
+- **Lifetime:** a `status` message ("Added “{t}”.", "Deleted “{t}”.") clears itself 5 s after it shows, with the same fade-out as Dismiss. The countdown pauses while keyboard focus is inside the banner or the pointer is over it, and the full 5 s starts again once both end, so the timer never removes the banner from under focus and never moves focus. A new message, a repeat included, starts the countdown again. `failure` and `refresh` messages have no timer: they stay until they are replaced or dismissed. Status text repeats what the list already shows, while failure text is the only explanation of what went wrong (user decision, 2026-11-29, revising the earlier no-timer rule under WCAG 2.2.1). Focus: see Focus management.
 
 **Dismiss button.** Clears the Announcer message, and the overlay fades out. Focus: see Focus management.
 
@@ -199,7 +199,7 @@ Behaviour only. Visual specs are under the same names, in the same order, in `DE
 
 Otherwise it is emptied when the list or Empty panel renders. Either way, it is then silent for the rest of the page session. So a load under 500 ms with nothing said before stays silent, a slow first load ends with the line, and a Try again or automatic refetch that succeeds after an error ends with it too, however long ago the error line was emptied.
 
-The line is spoken even when an Announcer message from the same action was set a moment before, such as "Added “{t}”." when an add made during a slow first load settles and the refetch that follows loads the list. VoiceOver may drop one of the two polite updates. This is accepted: skipping the line would make its loss certain, and the Announcer message stays on screen and in the DOM. **[ASSUMPTION]** (decision log)
+The line is spoken even when an Announcer message from the same action was set a moment before, such as "Added “{t}”." when an add made during a slow first load settles and the refetch that follows loads the list. VoiceOver may drop one of the two polite updates. This is accepted: skipping the line would make its loss certain, and the Announcer message stays on screen and in the DOM for at least its 5 s lifetime. **[ASSUMPTION]** (decision log)
 
 **List error panel.** Shown per List states. It holds the load message and the Try again button. A focus, reconnect, or settle-time refetch can replace it with the list or the Empty panel without Try again (AD-11). The panel stays, with no skeletons, while such a fetch runs, and is replaced only when it succeeds. If it fails with a different kind, only the reason changes, silently (Voice and Tone › List error panel text). Focus: see Focus management.
 
@@ -265,7 +265,7 @@ All three are recorded from fetch outcomes and Try again, never from cache write
 | Add failed | The optimistic card is removed (no revert flag, because no card remains). The helper announces `add` plus the reason, quoting the sent text. When the call's promise resolves `failed` (AD-13), the todo's latest text is restored into the field **only if the field is still empty**, and newer typing is never overwritten: the sent text, or the last edit saved on its card while the add was pending. If the user deleted the card meanwhile, nothing is restored. Only the sent text, resubmitted unchanged, reuses the failed add's id; a restored edited text is always sent with a new id, changed or not, and is never cleared by Add landed after all (the landed todo keeps the sent text). Focus: see Focus management. 2026-11-26, #70 (po Decision) |
 | Add landed after all | The failed add's id later appears in the list (it reached the server after all), and the field still holds exactly the restored text. The list area, the one observer of `['todos']` (AD-11), tells the add form, which clears the field to "0/200" without moving focus or speaking, so the text can't be resubmitted as a duplicate. If the user has changed the text, it is left alone, and a resubmit can still create a second todo: an accepted v1 risk (architecture spine, Deferred). **[ASSUMPTION]** |
 
-**Announcer states.** Empty (live element mounted and empty, no chrome) → `failure` or `refresh` (failure variant) or `status` (status variant) → replaced by the next message (per Component Patterns › Announcer › Replacement), or empty again after Dismiss.
+**Announcer states.** Empty (live element mounted and empty, no chrome) → `failure` or `refresh` (failure variant) or `status` (status variant) → replaced by the next message (per Component Patterns › Announcer › Replacement), or empty again after Dismiss or, for a `status`, once its 5 s lifetime ends (Component Patterns › Announcer › Lifetime).
 
 ## Interaction Primitives
 
@@ -328,7 +328,7 @@ Values are in `DESIGN.md` `motion`. The approach is CSS only, with height animat
 | Revert | The card eases back to its previous state while, in parallel, the revert flag pulses twice. A card restored after a failed delete re-enters with the Add motion, in parallel with the flag. **[ASSUMPTION]** | `{motion.duration-base}`; flag `{motion.duration-revert}`, `{motion.ease-in-out}` |
 | Announcer in | It fades in at the bottom of the viewport: it starts 8px below its resting place (the magnitude of `{motion.enter-offset}`) and slides up. It floats, so nothing moves (no layout shift). | `{motion.duration-fast}`, `{motion.ease-out}` |
 | Announcer replaced | The text swaps in place without re-entering. **[ASSUMPTION]** | none |
-| Dismiss | The Announcer fades out. Nothing moves. | `{motion.duration-fast}`, `{motion.ease-out}` |
+| Dismiss, or a status clearing itself | The Announcer fades out. Nothing moves. | `{motion.duration-fast}`, `{motion.ease-out}` |
 | Enter or leave edit | An instant swap with a fade-in: the content and card height snap at once, and only the incoming content fades 0 → 1 (the field plus Save/Cancel going in, the text plus Edit/Delete coming back). Nothing slides. The focus ring on the incoming field is fully visible from the first frame; it never fades with the field. | `{motion.duration-swap}`, `{motion.ease-out}` |
 | Open or close the Delete confirm | The same instant swap with a fade-in: the prompt and buttons going in, Edit/Delete coming back. **[ASSUMPTION]** | `{motion.duration-swap}`, `{motion.ease-out}` |
 | Button press | The fill steps a shade (instant), and the button scales to `{motion.press-scale}`. The completion check is not a button and never scales; it changes only its fill or edge. | `{motion.duration-press}`, `{motion.ease-out}` |
@@ -352,7 +352,7 @@ Behavioural. Contrast is in `DESIGN.md` Colors.
 | Every action is keyboard-operable with no traps. Tab order follows the IA table. | 2.1.1, 2.1.2, 2.4.3 |
 | The focus ring is visible on every control. Focus moves as the focus table says and never drops to `<body>`. The Announcer never covers the focused control (2.4.11). | 2.4.7, 2.4.11 |
 | Outcome messages go through the one Announcer (polite) without moving focus, by kind, and a refresh failure never replaces an undismissed failure (AD-14). Its live element is always mounted and holds only the message text, and repeats are cleared and set again. Field validation is spoken by each field's Field status (AD-8's inline exception). First-load progress, failure, and recovery are spoken by the one hidden Loading status (AD-14). | 4.1.3 |
-| No timers: messages stay until replaced or dismissed. | 2.2.1 |
+| Failure and refresh messages have no timer: they stay until replaced or dismissed. A status message, which only repeats what the list shows, clears after 5 s, paused while focus is inside the banner or the pointer is over it (Component Patterns › Announcer › Lifetime). | 2.2.1 |
 | The skeleton breathes three times (4.8 s) and stops. | 2.2.2 |
 | Field errors are inline, with `aria-invalid` and `aria-describedby`, and spoken on every blocked submit. The text and counter say what is wrong. Nothing is disabled. | 3.3.1, 3.3.2 |
 | Delete asks for confirmation inline before anything is sent. | 3.3.4 |
@@ -378,7 +378,7 @@ Only directions rejected during the UX discovery sessions:
 - **Modal confirm dialogs and undo for delete.** Delete confirms inline in its card instead (user decision, 2026-11-24, for WCAG 3.3.4). Undo is out of v1.
 - **Onboarding, tips, and explanations.** The list shows straight away (R3).
 - **Disabled buttons.** Add and Save always respond, and invalid input is explained inline.
-- **Auto-dismiss timers on messages.** Rejected under WCAG 2.2.1.
+- **Auto-dismiss timers on failure messages.** Rejected under WCAG 2.2.1: a failure's text is the only explanation of what went wrong. Status messages do clear after 5 s (user decision, 2026-11-29; Component Patterns › Announcer › Lifetime).
 - **Hover-only actions.** Every action is always visible.
 - **The verbose limit sentence.** Replaced by the n/200 counter.
 - **A visible "Loading your todos…" line.** Replaced by breathing skeletons.
