@@ -80,6 +80,18 @@ Plain and specific, with no exclamation marks, no blame, and no jargon. A failur
 
 For `edit`, `{t}` is the restored, pre-edit text. **[ASSUMPTION]**
 
+Each lead is picked once the failed call is reverted, from what the list shows then. For `complete` and `reopen`, the lead follows the restored row, not the click: an open row gets the `complete` lead ("so it's still open"), a done row the `reopen` lead ("so it's still done"). For `delete`, `{t}` is the restored row's text, so an edit that failed before the delete is not quoted.
+
+**Leads when the row stays gone.** When `edit`, `complete` or `reopen` fails while a delete of the same todo is queued behind it, the row stays gone after the revert, so the lead claims nothing is back or still open or done. The reason is chosen as for the action's own lead. If the delete later fails too, the row returns and its own lead is announced.
+
+| Key | Lead |
+|---|---|
+| `edit`, row gone | Couldn't save your edit to “{t}”. |
+| `complete`, row gone | Couldn't mark “{t}” done. |
+| `reopen`, row gone | Couldn't reopen “{t}”. |
+
+For `edit`, row gone, `{t}` is the text before that edit.
+
 **Reasons, per `FailureKind`** (AD-9, AD-14).
 
 | Kind | Reason |
@@ -96,7 +108,7 @@ For `edit`, `{t}` is the restored, pre-edit text. **[ASSUMPTION]**
 | Case | Message |
 |---|---|
 | `deletedElsewhere`: `not-found` on `edit`, `complete`, or `reopen` (replaces lead plus reason; the helper, kind `failure`), and a refetch removing a row in edit mode (the list area, kind `failure`, AD-14) | “{t}” was deleted elsewhere. |
-| `not-found` on `delete`, treated as success (AD-13) | Deleted “{t}”. |
+| `not-found` on `delete`, treated as success (AD-13); nothing is announced if an earlier call on the same todo, still queued with it, already announced `deletedElsewhere` | Deleted “{t}”. |
 | Delete succeeded (status) | Deleted “{t}”. |
 | Add succeeded (`201`, or a `200` idempotent replay) (status) | Added “{t}”. |
 | Edit, complete, or reopen succeeded | No message. The list shows it. |

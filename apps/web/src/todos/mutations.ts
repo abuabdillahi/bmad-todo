@@ -66,8 +66,11 @@ export interface MutationHelper {
   /**
    * Completes or reopens the todo at once (R4, R7), as a follow-up: behind a
    * pending create it waits, and is dropped if that create fails. A success
-   * announces nothing; a failure announces the `complete` or `reopen` lead plus
-   * the reason, or `deletedElsewhere` for `not-found`.
+   * announces nothing; a failure announces `deletedElsewhere` for `not-found`,
+   * otherwise a lead plus the reason, picked once reverted: the `complete` lead
+   * if the restored row is open, `reopen` if it is done, or, if a queued delete
+   * keeps the row gone, the gone-row lead for the action clicked. It quotes
+   * the restored row's text, or the clicked text if the row is gone.
    */
   setCompleted(todo: Pick<Todo, 'id' | 'description'>, completed: boolean): Promise<MutationOutcome>;
   /**
@@ -77,14 +80,17 @@ export interface MutationHelper {
    * value. A success announces nothing; a failure announces the `edit` lead
    * plus the reason, or `deletedElsewhere` for `not-found`, quoting the text
    * the todo shows once reverted (the pre-edit text, or a later queued edit).
+   * If a queued delete keeps the row gone, it announces the gone-row `edit`
+   * lead plus the reason, quoting the text before this edit.
    */
   editDescription(todo: Pick<Todo, 'id' | 'description'>, description: string): Promise<MutationOutcome>;
   /**
    * Removes the todo at once (R5), as a follow-up: behind a pending create it
    * waits, and is dropped if that create fails. A 204, or a 404 (already gone),
-   * is success: it announces `deleted` on server confirmation. Any other
-   * failure puts the todo back at its place and announces the `delete` lead
-   * plus the reason.
+   * is success: it announces `deleted` on server confirmation, unless an
+   * earlier call on the same live chain already announced `deletedElsewhere`.
+   * Any other failure puts the todo back at its place and announces the
+   * `delete` lead plus the reason, quoting the restored row's text.
    */
   deleteTodo(todo: Pick<Todo, 'id' | 'description'>): Promise<MutationOutcome>;
 }
@@ -96,6 +102,16 @@ export interface MutationHelperDeps {
   now?: () => number;
 }
 
+/** Where a todo sat in the list: its index, or -1 if it wasn't there, and the ids of its neighbours then. */
+interface Slot {
+  readonly index: number;
+  readonly above: string | undefined;
+  readonly below: string | undefined;
+}
+
+/** On top of the list: where a todo that wasn't there goes. */
+const TOP: Slot = { index: -1, above: undefined, below: undefined };
+
 /** One call on a todo, kept until it settles so a revert can rebuild the todo. */
 interface Entry {
   readonly spec: MutationSpec;
@@ -103,8 +119,8 @@ interface Entry {
   applied: boolean;
   /** The todo's value this call's change was applied on. */
   base: Todo | undefined;
-  /** Where that value sat in the list, or -1 if it wasn't there. */
-  index: number;
+  /** Where that value sat in the list. */
+  slot: Slot;
   /**
    * A failed create only: the todo as the follow-ups queued behind it left it,
    * worked out at the failure before they are dropped; null if one removed it.
@@ -119,6 +135,8 @@ interface Chain {
   pending: Entry[];
   /** The todo's latest executed create failed: the follow-ups queued behind it are dropped. */
   createFailed: boolean;
+  /** A follow-up's `not-found` was announced since the latest executed create: a later success announces nothing. */
+  notFoundAnnounced: boolean;
 }
 
 function failureInfo(error: unknown): FailureInfo {
@@ -141,35 +159,48 @@ export function createMutationHelper({ queryClient, store, announce, now = Date.
     return queryClient.getQueryData<Todo[]>(todosQueryKey) ?? [];
   }
 
-  /** Writes one todo's value into the cache: in place, at `index`, or on top; undefined removes it. */
-  function writeTodo(id: string, value: Todo | undefined, index: number): void {
+  /** The todo with this id as the list shows it now. */
+  function shownTodo(id: string): Todo | undefined {
+    return readList().find((todo) => todo.id === id);
+  }
+
+  /**
+   * Writes one todo's value into the cache; undefined removes it. A todo in the
+   * list is changed in place. An absent one goes on top for a slot at -1, else
+   * below its old upper neighbour if that is still there, else above its old
+   * lower one, else at its old index, clamped.
+   */
+  function writeTodo(id: string, value: Todo | undefined, slot: Slot): void {
     queryClient.setQueryData<Todo[]>(todosQueryKey, (current = []) => {
       const at = current.findIndex((todo) => todo.id === id);
       if (value === undefined) return at === -1 ? current : current.filter((todo) => todo.id !== id);
       if (at !== -1) return current.map((todo, i) => (i === at ? value : todo));
-      if (index === -1) return [value, ...current];
-      const to = Math.min(index, current.length);
+      if (slot.index === -1) return [value, ...current];
+      const above = current.findIndex((todo) => todo.id === slot.above);
+      const below = current.findIndex((todo) => todo.id === slot.below);
+      const to = above !== -1 ? above + 1 : below !== -1 ? below : Math.min(slot.index, current.length);
       return [...current.slice(0, to), value, ...current.slice(to)];
     });
   }
 
-  /** Applies the call's change on the todo's current value, and keeps that value as its base. */
+  /** Applies the call's change on the todo's current value, and keeps that value and its slot as its base. */
   function applyToCache(entry: Entry): void {
     const list = readList();
     const index = list.findIndex((todo) => todo.id === entry.spec.id);
     const base = index === -1 ? undefined : list[index];
     const next = entry.spec.apply(base);
     entry.base = base;
-    entry.index = index;
+    entry.slot = index === -1 ? TOP : { index, above: list[index - 1]?.id, below: list[index + 1]?.id };
     entry.applied = true;
-    writeTodo(entry.spec.id, next ?? undefined, -1);
+    writeTodo(entry.spec.id, next ?? undefined, TOP);
   }
 
   /**
    * Puts back only this call's change (AD-13): rebuilds the todo from the
    * failed call's base by re-applying every later pending call on it, in order,
-   * and moves their bases back so a later failure never restores a refused
-   * value. A failed create removes the todo; its follow-ups are dropped, but a
+   * and moves their bases and slots back so a later failure never restores a
+   * refused value. An absent todo it puts back goes beside its old neighbours
+   * (see `writeTodo`). A failed create removes the todo; its follow-ups are dropped, but a
    * resubmitted create queued after them, and its own follow-ups, stay.
    */
   function revert(entry: Entry, chain: Chain): void {
@@ -181,14 +212,14 @@ export function createMutationHelper({ queryClient, store, announce, now = Date.
     let value = entry.base;
     for (const next of later) {
       next.base = value;
-      next.index = entry.index;
+      next.slot = entry.slot;
       try {
         value = next.spec.apply(value) ?? undefined;
       } catch {
         // A broken apply leaves the value as it was; that call fails on its own.
       }
     }
-    writeTodo(entry.spec.id, value, entry.index);
+    writeTodo(entry.spec.id, value, entry.slot);
   }
 
   /**
@@ -237,7 +268,10 @@ export function createMutationHelper({ queryClient, store, announce, now = Date.
     }
     // A resubmitted create starts over: the follow-ups queued behind it follow its outcome,
     // while those queued behind the earlier failed create have already run and been dropped.
-    if (spec.kind === 'create') chain.createFailed = false;
+    if (spec.kind === 'create') {
+      chain.createFailed = false;
+      chain.notFoundAnnounced = false;
+    }
     try {
       await applied;
       await spec.send();
@@ -253,14 +287,18 @@ export function createMutationHelper({ queryClient, store, announce, now = Date.
         leave(entry, chain);
         store.recordRevert(spec.id, now());
         const text = spec.failureText(failure);
-        if (spec.kind === 'follow-up' && failure.kind === 'not-found') notFound = { id: spec.id, text };
+        if (spec.kind === 'follow-up' && failure.kind === 'not-found') {
+          notFound = { id: spec.id, text };
+          chain.notFoundAnnounced = true;
+        }
         announce('failure', text);
       });
       return { status: 'failed', failure };
     }
     leave(entry, chain);
     settle(() => {
-      if (spec.successText !== undefined) announce('status', spec.successText);
+      // After a `deletedElsewhere` on this chain, a success (a delete answered 404) has nothing new to say.
+      if (spec.successText !== undefined && !chain.notFoundAnnounced) announce('status', spec.successText);
     });
     return { status: 'ok' };
   }
@@ -275,11 +313,11 @@ export function createMutationHelper({ queryClient, store, announce, now = Date.
 
     let chain = chains.get(spec.id);
     if (!chain) {
-      chain = { tail: Promise.resolve(), pending: [], createFailed: false };
+      chain = { tail: Promise.resolve(), pending: [], createFailed: false, notFoundAnnounced: false };
       chains.set(spec.id, chain);
     }
     const own = chain;
-    const entry: Entry = { spec, applied: false, base: undefined, index: -1 };
+    const entry: Entry = { spec, applied: false, base: undefined, slot: TOP };
     own.pending.push(entry);
 
     // Cancel first, so the cancelled fetch can't put back what this writes.
@@ -327,24 +365,31 @@ export function createMutationHelper({ queryClient, store, announce, now = Date.
       kind: 'follow-up',
       apply: (prev) => (prev ? { ...prev, completed } : null),
       send: () => updateTodo(id, { completed }),
-      failureText: (failure) =>
-        failure.kind === 'not-found'
-          ? messages.deletedElsewhere(description)
-          : messages.failureMessage(completed ? 'complete' : 'reopen', failure, description),
+      // Read after the revert: the lead names the state and text the row shows then, or that it is gone.
+      failureText: (failure) => {
+        const shown = shownTodo(id);
+        if (failure.kind === 'not-found') return messages.deletedElsewhere(shown?.description ?? description);
+        if (shown === undefined) return messages.goneFailureMessage(completed ? 'complete' : 'reopen', failure, description);
+        return messages.failureMessage(shown.completed ? 'reopen' : 'complete', failure, shown.description);
+      },
     });
   }
 
   function editDescription(todo: Pick<Todo, 'id' | 'description'>, description: string): Promise<MutationOutcome> {
     const { id } = todo;
-    // Read after the revert: a later queued edit re-applied on the restored value is what the card shows.
-    const shown = () => readList().find((t) => t.id === id)?.description ?? todo.description;
     return run({
       id,
       kind: 'follow-up',
       apply: (prev) => (prev ? { ...prev, description } : null),
       send: () => updateTodo(id, { description }),
-      failureText: (failure) =>
-        failure.kind === 'not-found' ? messages.deletedElsewhere(shown()) : messages.failureMessage('edit', failure, shown()),
+      // Read after the revert: a later queued edit re-applied on the restored value is what the card shows,
+      // and a queued delete keeps the row gone.
+      failureText: (failure) => {
+        const shown = shownTodo(id);
+        if (failure.kind === 'not-found') return messages.deletedElsewhere(shown?.description ?? todo.description);
+        if (shown === undefined) return messages.goneFailureMessage('edit', failure, todo.description);
+        return messages.failureMessage('edit', failure, shown.description);
+      },
     });
   }
 
@@ -359,7 +404,8 @@ export function createMutationHelper({ queryClient, store, announce, now = Date.
           if (error instanceof RequestFailure && error.kind === 'not-found') return;
           throw error;
         }),
-      failureText: (failure) => messages.failureMessage('delete', failure, description),
+      // Read after the revert: the text the restored row shows, which a failed queued edit may have put back.
+      failureText: (failure) => messages.failureMessage('delete', failure, shownTodo(id)?.description ?? description),
       successText: messages.deleted(description),
     });
   }
