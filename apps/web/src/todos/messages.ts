@@ -61,6 +61,18 @@ const lead = {
 } as const;
 
 /**
+ * Failure leads for edit, complete and reopen when a queued delete keeps the
+ * row gone (EXPERIENCE Voice and Tone): no "back" or "still", since the list
+ * shows nothing for that todo.
+ */
+const goneLead = {
+  edit: (t: string): string => `Couldn't save your edit to ${quote(t)}.`,
+  complete: (t: string): string => `Couldn't mark ${quote(t)} done.`,
+  reopen: (t: string): string => `Couldn't reopen ${quote(t)}.`,
+} as const;
+export type GoneAction = keyof typeof goneLead;
+
+/**
  * The reason for a failure of this action: `validation` only for `add` and
  * `edit` when the problem names `description`, otherwise its kind's reason,
  * which is the generic one for `validation`, `conflict`, `not-found` and `internal`.
@@ -82,11 +94,17 @@ function failureMessage(action: FailureAction, failure: FailureInfo, text = ''):
   return `${typeof head === 'function' ? head(text) : head} ${reasonFor(action, failure)}`;
 }
 
+/** `goneLead[action] + " " + reason[kind]`, with the same reason rule as the action's own lead. */
+function goneFailureMessage(action: GoneAction, failure: FailureInfo, text: string): string {
+  return `${goneLead[action](text)} ${reasonFor(action, failure)}`;
+}
+
 /**
  * Every runtime string the app speaks or shows (AD-14, EXPERIENCE.md Voice and
- * Tone): the failure leads per action, the reasons per `FailureKind`, the
- * overrides, the status messages, the List error panel line and Try again, the
- * Loading status lines, the Empty panel and the inline field strings.
+ * Tone): the failure leads per action and the gone-row leads, the reasons per
+ * `FailureKind`, the overrides, the status messages, the List error panel line
+ * and Try again, the Loading status lines, the Empty panel and the inline field
+ * strings.
  */
 export const messages = {
   /** Field strings, never sent to the Announcer (EXPERIENCE Voice and Tone › Inline, AD-8). */
@@ -99,8 +117,10 @@ export const messages = {
     hintEdit: 'Press Enter to save.',
   },
   lead,
+  goneLead,
   reason,
   failureMessage,
+  goneFailureMessage,
   /** Replaces lead plus reason for `not-found` on edit, complete or reopen, and a refetch removing a row in edit mode. */
   deletedElsewhere: (t: string): string => `${quote(t)} was deleted elsewhere.`,
   /** Status: an add the server confirmed. */

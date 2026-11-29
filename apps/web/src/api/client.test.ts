@@ -207,10 +207,13 @@ describe('API client write timeout', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('U4 a delete with no response for 15 s is aborted and rejects as network, and not before', async () => {
+  it.each([
+    ['a delete', () => deleteTodo(body.id)],
+    ['an update', () => updateTodo(body.id, { completed: true })],
+  ])('U4 %s with no response for 15 s is aborted and rejects as network, and not before', async (_name, send) => {
     stall();
     let settled: unknown;
-    const pending = deleteTodo(body.id).then(
+    const pending = send().then(
       () => (settled = 'resolved'),
       (reason: unknown) => (settled = reason),
     );

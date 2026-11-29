@@ -1,5 +1,5 @@
 import type { FailureKind } from '../api/client.ts';
-import { messages, quote, type TodoAction } from './messages.ts';
+import { messages, quote, type GoneAction, type TodoAction } from './messages.ts';
 
 /** EXPERIENCE Voice and Tone, verbatim. */
 const REASON = {
@@ -73,6 +73,21 @@ describe('messages', () => {
     expect(messages.failureMessage('complete', { kind: 'network' }, text)).toBe(
       `Couldn't mark ${cut} done, so it's still open. ${REASON.network}`,
     );
+    expect(messages.failureMessage('add', { kind: 'network' }, text)).toBe(`Couldn't add ${cut}. ${REASON.network}`);
+    expect(messages.failureMessage('edit', { kind: 'network' }, text)).toBe(
+      `Couldn't save your edit, so ${cut} is back as it was. ${REASON.network}`,
+    );
+    expect(messages.failureMessage('reopen', { kind: 'network' }, text)).toBe(
+      `Couldn't reopen ${cut}, so it's still done. ${REASON.network}`,
+    );
+    expect(messages.failureMessage('delete', { kind: 'network' }, text)).toBe(
+      `Couldn't delete ${cut}, so it's back in the list. ${REASON.network}`,
+    );
+    expect(messages.goneFailureMessage('edit', { kind: 'network' }, text)).toBe(
+      `Couldn't save your edit to ${cut}. ${REASON.network}`,
+    );
+    expect(messages.goneFailureMessage('complete', { kind: 'network' }, text)).toBe(`Couldn't mark ${cut} done. ${REASON.network}`);
+    expect(messages.goneFailureMessage('reopen', { kind: 'network' }, text)).toBe(`Couldn't reopen ${cut}. ${REASON.network}`);
   });
 
   const leads: Record<TodoAction, string> = {
@@ -101,6 +116,34 @@ describe('messages', () => {
   it.each(['complete', 'reopen', 'delete'] as const)('K7 never gives %s the validation reason', (action) => {
     expect(messages.failureMessage(action, { kind: 'validation', namesDescription: true }, 'Buy milk')).toBe(
       `${leads[action]} ${REASON.generic}`,
+    );
+  });
+
+  /** The leads when a queued delete keeps the row gone: no "back" or "still". */
+  const goneLeads: Record<GoneAction, string> = {
+    edit: 'Couldn\'t save your edit to “Buy milk”.',
+    complete: 'Couldn\'t mark “Buy milk” done.',
+    reopen: 'Couldn\'t reopen “Buy milk”.',
+  };
+
+  for (const [action, lead] of Object.entries(goneLeads) as [GoneAction, string][]) {
+    it.each(KINDS)(`K7 composes the gone-row ${action} lead with the reason for %s`, (kind) => {
+      expect(messages.goneFailureMessage(action, { kind }, 'Buy milk')).toBe(`${lead} ${plainReason(kind)}`);
+    });
+  }
+
+  it('K7 gives the gone-row edit lead the validation reason only when the problem names description', () => {
+    expect(messages.goneFailureMessage('edit', { kind: 'validation', namesDescription: true }, 'Buy milk')).toBe(
+      `${goneLeads.edit} ${REASON.validation}`,
+    );
+    expect(messages.goneFailureMessage('edit', { kind: 'validation', namesDescription: false }, 'Buy milk')).toBe(
+      `${goneLeads.edit} ${REASON.generic}`,
+    );
+  });
+
+  it.each(['complete', 'reopen'] as const)('K7 never gives the gone-row %s lead the validation reason', (action) => {
+    expect(messages.goneFailureMessage(action, { kind: 'validation', namesDescription: true }, 'Buy milk')).toBe(
+      `${goneLeads[action]} ${REASON.generic}`,
     );
   });
 

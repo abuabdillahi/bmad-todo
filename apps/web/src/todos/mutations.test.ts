@@ -543,6 +543,31 @@ describe('mutation helper: complete and reopen (U3, U4, U5)', () => {
     expect(store.getSnapshot().pendingCount).toBe(0);
   });
 
+  it('U4 a toggle undone at once with both PATCHes failing: the row stays open, and both name the state it shows', async () => {
+    const { helper, store, announce, list } = setup([first]);
+    const calls = heldPatches();
+
+    const completed = helper.setCompleted(first, true);
+    const reopened = helper.setCompleted(first, false);
+    await flush();
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(completed).resolves.toMatchObject({ status: 'failed' });
+    expect(list()).toEqual([first]);
+    await flush();
+    expect(calls.map(({ body }) => body)).toEqual([{ completed: true }, { completed: false }]);
+
+    calls[1]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(reopened).resolves.toMatchObject({ status: 'failed' });
+    expect(list()).toEqual([first]);
+    const stillOpen = `Couldn't mark “Already here” done, so it's still open. ${UNAVAILABLE}`;
+    expect(announce.mock.calls).toEqual([
+      ['failure', stillOpen],
+      ['failure', stillOpen],
+    ]);
+    expect(store.getSnapshot().pendingCount).toBe(0);
+  });
+
   /** Holds each request by method, so a create and a toggle on its todo settle independently. */
   function heldByMethod() {
     type Settle = (answer: (body: Record<string, unknown>) => Response) => void;
@@ -1013,6 +1038,214 @@ describe('mutation helper: delete (U4, U5)', () => {
     await expect(changed).resolves.toMatchObject({ status: 'failed' });
     expect(calls.map(({ method }) => method)).toEqual(order === 'delete-first' ? ['DELETE', 'PATCH'] : ['PATCH', 'DELETE']);
     expect(list()).toEqual([second]);
+    expect(store.getSnapshot().pendingCount).toBe(0);
+  });
+
+  const milk: Todo = { ...first, description: 'Buy milk' };
+  const noContent = () => new Response(null, { status: 204 });
+
+  it('U4 U5 an edit answered 503 with a delete queued: the row stays gone, the edit lead says nothing is back, then Deleted', async () => {
+    const { helper, store, announce, list } = setup([milk, second]);
+    const calls = heldRequests();
+
+    const edited = helper.editDescription(milk, 'Buy oat milk');
+    const deleted = helper.deleteTodo({ ...milk, description: 'Buy oat milk' });
+    await flush();
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(edited).resolves.toMatchObject({ status: 'failed' });
+    expect(list()).toEqual([second]);
+    const lostEdit = `Couldn't save your edit to “Buy milk”. ${UNAVAILABLE}`;
+    expect(announce.mock.calls).toEqual([['failure', lostEdit]]);
+
+    await flush();
+    calls[1]!.settle(noContent);
+    await expect(deleted).resolves.toEqual({ status: 'ok' });
+    expect(calls.map(({ method }) => method)).toEqual(['PATCH', 'DELETE']);
+    expect(list()).toEqual([second]);
+    expect(announce.mock.calls).toEqual([
+      ['failure', lostEdit],
+      ['status', 'Deleted “Buy oat milk”.'],
+    ]);
+    expect(store.getSnapshot().pendingCount).toBe(0);
+  });
+
+  it.each([
+    ['complete', milk, true, `Couldn't mark “Buy milk” done. ${UNAVAILABLE}`],
+    ['reopen', { ...milk, completed: true }, false, `Couldn't reopen “Buy milk”. ${UNAVAILABLE}`],
+  ])('U4 U5 a %s answered 503 with a delete queued: the row stays gone, and the lead says nothing is still open or done', async (_name, todo, completed, message) => {
+    const { helper, store, announce, list } = setup([todo, second]);
+    const calls = heldRequests();
+
+    const toggled = helper.setCompleted(todo, completed);
+    const deleted = helper.deleteTodo(todo);
+    await flush();
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(toggled).resolves.toMatchObject({ status: 'failed' });
+    expect(list()).toEqual([second]);
+    expect(announce.mock.calls).toEqual([['failure', message]]);
+
+    await flush();
+    calls[1]!.settle(noContent);
+    await expect(deleted).resolves.toEqual({ status: 'ok' });
+    expect(list()).toEqual([second]);
+    expect(announce.mock.calls).toEqual([
+      ['failure', message],
+      ['status', 'Deleted “Buy milk”.'],
+    ]);
+    expect(store.getSnapshot().pendingCount).toBe(0);
+  });
+
+  it('U4 U5 an edit and its queued completion both answered 503: the row is back open with the pre-edit text, and both leads quote it', async () => {
+    const { helper, store, announce, list } = setup([milk, second]);
+    const calls = heldRequests();
+
+    const edited = helper.editDescription(milk, 'Buy oat milk');
+    const completed = helper.setCompleted({ ...milk, description: 'Buy oat milk' }, true);
+    await flush();
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(edited).resolves.toMatchObject({ status: 'failed' });
+    await flush();
+    calls[1]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(completed).resolves.toMatchObject({ status: 'failed' });
+
+    expect(calls.map(({ method }) => method)).toEqual(['PATCH', 'PATCH']);
+    expect(list()).toEqual([milk, second]);
+    expect(announce.mock.calls).toEqual([
+      ['failure', `Couldn't save your edit, so “Buy milk” is back as it was. ${UNAVAILABLE}`],
+      ['failure', `Couldn't mark “Buy milk” done, so it's still open. ${UNAVAILABLE}`],
+    ]);
+    expect(store.getSnapshot().pendingCount).toBe(0);
+  });
+
+  it('U4 U5 an edit and its queued delete both answered 503: the row is back with the pre-edit text, and the delete lead quotes it', async () => {
+    const { helper, store, announce, list } = setup([milk, second]);
+    const calls = heldRequests();
+
+    const edited = helper.editDescription(milk, 'Buy oat milk');
+    const deleted = helper.deleteTodo({ ...milk, description: 'Buy oat milk' });
+    await flush();
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(edited).resolves.toMatchObject({ status: 'failed' });
+    await flush();
+    calls[1]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(deleted).resolves.toMatchObject({ status: 'failed' });
+
+    expect(list()).toEqual([milk, second]);
+    expect(announce.mock.calls).toEqual([
+      ['failure', `Couldn't save your edit to “Buy milk”. ${UNAVAILABLE}`],
+      ['failure', `Couldn't delete “Buy milk”, so it's back in the list. ${UNAVAILABLE}`],
+    ]);
+    expect(store.getSnapshot().pendingCount).toBe(0);
+  });
+
+  it('U5 an edit answered 404 with a delete queued that is also answered 404: only deletedElsewhere is announced, never Deleted', async () => {
+    const { helper, store, announce, list } = setup([milk, second]);
+    const calls = heldRequests();
+
+    const edited = helper.editDescription(milk, 'Buy oat milk');
+    const deleted = helper.deleteTodo({ ...milk, description: 'Buy oat milk' });
+    await flush();
+
+    calls[0]!.settle(() => problem('/problems/not-found', 404));
+    await expect(edited).resolves.toMatchObject({ status: 'failed', failure: { kind: 'not-found' } });
+    expect(list()).toEqual([second]);
+    await flush();
+    calls[1]!.settle(() => problem('/problems/not-found', 404));
+    await expect(deleted).resolves.toEqual({ status: 'ok' });
+
+    expect(list()).toEqual([second]);
+    expect(announce.mock.calls).toEqual([['failure', '“Buy milk” was deleted elsewhere.']]);
+    expect([...store.getSnapshot().revertedAt]).toEqual([[milk.id, 1234]]);
+    expect(store.getSnapshot().pendingCount).toBe(0);
+  });
+
+  it('U5 a delete answered 404 after an earlier chain\'s deletedElsewhere has settled still announces Deleted', async () => {
+    const { helper, announce, list } = setup([milk, second]);
+    const calls = heldRequests();
+
+    const edited = helper.editDescription(milk, 'Buy oat milk');
+    await flush();
+    calls[0]!.settle(() => problem('/problems/not-found', 404));
+    await expect(edited).resolves.toMatchObject({ status: 'failed', failure: { kind: 'not-found' } });
+    expect(list()).toEqual([milk, second]);
+
+    const deleted = helper.deleteTodo(milk);
+    await flush();
+    calls[1]!.settle(() => problem('/problems/not-found', 404));
+    await expect(deleted).resolves.toEqual({ status: 'ok' });
+
+    expect(list()).toEqual([second]);
+    expect(announce.mock.calls).toEqual([
+      ['failure', '“Buy milk” was deleted elsewhere.'],
+      ['status', 'Deleted “Buy milk”.'],
+    ]);
+  });
+
+  const third: Todo = {
+    id: 'a0000000-0000-4000-8000-000000000003',
+    description: 'Third one',
+    completed: false,
+    createdAt: '2026-11-21T10:00:00.000Z',
+  };
+
+  it.each([
+    [
+      'a todo added on top: the restored todo goes below its old upper neighbour',
+      (helper: Helper) => [helper.addTodo('New')],
+      ['New', 'Already here', 'Also here', 'Third one'],
+      ['Added “New”.'],
+    ],
+    [
+      'two todos added on top and the upper neighbour deleted: it goes above its old lower neighbour',
+      (helper: Helper) => [helper.addTodo('New'), helper.addTodo('Newer'), helper.deleteTodo(first)],
+      ['Newer', 'New', 'Also here', 'Third one'],
+      ['Added “New”.', 'Added “Newer”.', 'Deleted “Already here”.'],
+    ],
+    [
+      'both neighbours deleted and two todos added: it goes at its old index',
+      (helper: Helper) => [helper.deleteTodo(first), helper.deleteTodo(third), helper.addTodo('New'), helper.addTodo('Newer')],
+      ['Newer', 'Also here', 'New'],
+      ['Deleted “Already here”.', 'Deleted “Third one”.', 'Added “New”.', 'Added “Newer”.'],
+    ],
+    [
+      'both neighbours deleted and nothing left: it goes at its old index, clamped',
+      (helper: Helper) => [helper.deleteTodo(first), helper.deleteTodo(third)],
+      ['Also here'],
+      ['Deleted “Already here”.', 'Deleted “Third one”.'],
+    ],
+  ])('U4 a delete failing after %s', async (_name, meanwhile, expected, statuses) => {
+    const { helper, store, announce, list } = setup([first, second, third]);
+    const calls = heldRequests();
+
+    const deleted = helper.deleteTodo(second);
+    await flush();
+    const others = meanwhile(helper);
+    await flush();
+    expect(calls).toHaveLength(1 + others.length);
+
+    calls[0]!.settle(() => problem('/problems/unavailable', 503));
+    await expect(deleted).resolves.toMatchObject({ status: 'failed' });
+    expect(list()!.map(({ description }) => description)).toEqual(expected);
+
+    for (const call of calls.slice(1)) {
+      call.settle(() =>
+        call.method === 'POST'
+          ? Response.json({ ...(call.body as object), completed: false, createdAt: '2026-11-25T10:00:00.000Z' }, { status: 201 })
+          : noContent(),
+      );
+      await flush();
+    }
+    for (const other of others) await expect(other).resolves.toMatchObject({ status: 'ok' });
+
+    expect(list()!.map(({ description }) => description)).toEqual(expected);
+    expect(announce.mock.calls).toEqual([
+      ['failure', `Couldn't delete “Also here”, so it's back in the list. ${UNAVAILABLE}`],
+      ...statuses.map((text) => ['status', text]),
+    ]);
     expect(store.getSnapshot().pendingCount).toBe(0);
   });
 });
