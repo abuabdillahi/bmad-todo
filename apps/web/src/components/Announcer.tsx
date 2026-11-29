@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from 'react';
 import type { Announcement } from '../todos/announcer.ts';
 import { useAnnouncement, useAnnouncer } from '../todos/hooks.ts';
 import { messages } from '../todos/messages.ts';
@@ -8,6 +8,12 @@ export interface AnnouncerFocusTargets {
   addField: RefObject<HTMLTextAreaElement | null>;
   heading: RefObject<HTMLHeadingElement | null>;
 }
+
+/**
+ * How long a `status` message shows before it clears itself (EXPERIENCE
+ * Component Patterns › Announcer › Lifetime). `failure` and `refresh` stay.
+ */
+export const STATUS_LIFETIME_MS = 5000;
 
 /** The fade-out length: `--motion-duration-fast`, or 0 under reduced motion. */
 function leaveDuration(): number {
@@ -64,8 +70,24 @@ export function Announcer({ focusTargets }: { focusTargets: AnnouncerFocusTarget
   const regionRef = useRef<HTMLDivElement>(null);
   const lastPointerType = useRef<string | null>(null);
   const [leaving, setLeaving] = useState<Announcement | null>(null);
+  const [focusInside, setFocusInside] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const paused = focusInside || hovered;
 
   useBlockSize(regionRef, message !== null);
+
+  // A status clears itself after STATUS_LIFETIME_MS, with Dismiss's fade. Each
+  // announce makes a new message, so a new one (or a repeat) restarts it; focus
+  // or the pointer in the banner pauses it, and the full delay starts again after.
+  // While paused it never fires, so focus inside never drops to <body>.
+  useEffect(() => {
+    if (message?.kind !== 'status' || paused) return;
+    const timer = setTimeout(() => {
+      if (leaveDuration() > 0) setLeaving(message);
+      announcer.dismiss();
+    }, STATUS_LIFETIME_MS);
+    return () => clearTimeout(timer);
+  }, [message, paused, announcer]);
 
   // The fading copy goes when its fade ends, or at once when a new message shows
   // (it is not rendered beside a message, so the two never paint together).
@@ -83,6 +105,13 @@ export function Announcer({ focusTargets }: { focusTargets: AnnouncerFocusTarget
     lastPointerType.current = event.pointerType;
   }
 
+  function handleBlur(event: FocusEvent<HTMLDivElement>) {
+    const region = event.currentTarget;
+    // Switching window or tab blurs with no relatedTarget while focus stays on Dismiss.
+    if (region.contains(event.relatedTarget) || region.contains(document.activeElement)) return;
+    setFocusInside(false);
+  }
+
   function handleDismiss() {
     const touch = lastPointerType.current === 'touch' || lastPointerType.current === 'pen';
     lastPointerType.current = null;
@@ -91,6 +120,9 @@ export function Announcer({ focusTargets }: { focusTargets: AnnouncerFocusTarget
     if (touch) focusTargets.heading.current?.focus({ preventScroll: true });
     else focusTargets.addField.current?.focus();
     if (message !== null && leaveDuration() > 0) setLeaving(message);
+    // Dismiss goes while the pointer is on it, and pointerleave fires only once the
+    // pointer next moves; without this a still pointer would keep the next status paused.
+    setHovered(false);
     announcer.dismiss();
   }
 
@@ -98,7 +130,14 @@ export function Announcer({ focusTargets }: { focusTargets: AnnouncerFocusTarget
 
   return (
     <>
-      <div ref={regionRef} className={regionClass}>
+      <div
+        ref={regionRef}
+        className={regionClass}
+        onFocus={() => setFocusInside(true)}
+        onBlur={handleBlur}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+      >
         {message?.kind !== 'status' && message !== null && <Icon />}
         <p className={styles.message} role="status" aria-live="polite">
           {spoken}
