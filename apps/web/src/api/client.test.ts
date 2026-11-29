@@ -226,6 +226,28 @@ describe('API client write timeout', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('U4 an update (PATCH) with no response for 15 s is aborted and rejects as network, and not before', async () => {
+    stall();
+    let settled: unknown;
+    const pending = updateTodo(body.id, { completed: true }).then(
+      () => (settled = 'resolved'),
+      (reason: unknown) => (settled = reason),
+    );
+
+    await vi.advanceTimersByTimeAsync(WRITE_TIMEOUT_MS - 1);
+    expect(settled).toBeUndefined();
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(init!.method).toBe('PATCH');
+    expect(init!.signal!.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(init!.signal!.aborted).toBe(true);
+    expect(settled).toBeInstanceOf(RequestFailure);
+    expect((settled as RequestFailure).kind).toBe('network');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('U4 listTodos passes the caller\'s signal through untouched and arms no timer', async () => {
     stall();
     const controller = new AbortController();

@@ -96,8 +96,10 @@ For `edit`, `{t}` is the restored, pre-edit text. **[ASSUMPTION]**
 | Case | Message |
 |---|---|
 | `deletedElsewhere`: `not-found` on `edit`, `complete`, or `reopen` (replaces lead plus reason; the helper, kind `failure`), and a refetch removing a row in edit mode (the list area, kind `failure`, AD-14) | “{t}” was deleted elsewhere. |
-| `not-found` on `delete`, treated as success (AD-13) | Deleted “{t}”. |
-| Delete succeeded (status) | Deleted “{t}”. |
+| `edit`, `complete`, or `reopen` failing (not `not-found`) while a queued delete keeps the row gone (replaces the lead; the reason follows as usual) | `edit`: Couldn't save your edit to “{t}”. `complete`: Couldn't mark “{t}” done. `reopen`: Couldn't reopen “{t}”. The list shows no row, so the lead claims nothing about it; `{t}` is the text the todo had when the call was made. |
+| `complete` or `reopen` failing with the row still shown | The lead follows what the list shows once reverted, not the call: `complete` if the todo shows open, `reopen` if it shows done (a toggle undone at once, both failing, says "still open" twice). |
+| `not-found` on `delete`, treated as success (AD-13) | Deleted “{t}”, unless the delete was queued behind a call on that todo that was answered 404 and announced `deletedElsewhere`: then nothing, so the same loss isn't announced twice. |
+| Delete succeeded (status) | Deleted “{t}”, with the same exception for a delete queued behind a call answered 404. |
 | Add succeeded (`201`, or a `200` idempotent replay) (status) | Added “{t}”. |
 | Edit, complete, or reopen succeeded | No message. The list shows it. |
 
